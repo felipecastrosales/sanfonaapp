@@ -2,11 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:just_audio/just_audio.dart';
 
 import 'motion_sensor_service.dart';
 import 'play_mode.dart';
 import 'sanfona_audio_service.dart';
+import 'sanfona_visual.dart';
 
 /// Tela principal: escolha do modo, play/stop e feedback visual do movimento.
 class SanfonaHome extends StatefulWidget {
@@ -17,8 +17,8 @@ class SanfonaHome extends StatefulWidget {
 }
 
 class _SanfonaHomeState extends State<SanfonaHome>
-    with SingleTickerProviderStateMixin {
-  final SanfonaAudioService _audio = SanfonaAudioService();
+    with TickerProviderStateMixin {
+  late final SanfonaAudioService _audio;
   final MotionSensorService _sensors = MotionSensorService();
 
   PlayMode _mode = PlayMode.motion;
@@ -27,15 +27,29 @@ class _SanfonaHomeState extends State<SanfonaHome>
   double _motionLevel = 0;
   Timer? _decayTimer;
 
-  late AnimationController _pulse;
+  /// Alterna destaque esq./dir. a cada nota (sincronia com o MIDI).
+  int _beatPhase = 0;
+
+  late final AnimationController _pulse;
 
   @override
   void initState() {
     super.initState();
     _pulse = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 140),
-    );
+      duration: const Duration(milliseconds: 160),
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.completed) {
+          _pulse.reverse();
+        }
+      });
+    _audio = SanfonaAudioService(onVisualPulse: _handleAudioPulse);
+  }
+
+  void _handleAudioPulse() {
+    if (!mounted) return;
+    setState(() => _beatPhase ^= 1);
+    _pulse.forward(from: 0);
   }
 
   @override
@@ -63,7 +77,6 @@ class _SanfonaHomeState extends State<SanfonaHome>
     final v = (intensity / 12).clamp(0.15, 1.0);
     setState(() => _motionLevel = v);
     _kickDecay();
-    _pulse.forward(from: 0);
   }
 
   double _volumeForIntensity(double i) {
@@ -114,7 +127,7 @@ class _SanfonaHomeState extends State<SanfonaHome>
 
     final wasLoop = _mode == PlayMode.loop;
     setState(() => _mode = m);
-    if (m != PlayMode.loop) await _audio.setLoopMode(LoopMode.off);
+    if (m != PlayMode.loop) await _audio.setLoopModeOff();
     if (wasLoop && m != PlayMode.loop && _running) await _audio.stop();
     _sensors.stop();
     if (!_running) return;
@@ -159,109 +172,163 @@ class _SanfonaHomeState extends State<SanfonaHome>
     final theme = Theme.of(context);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Sanfona POC')),
-      body: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text('Modo', style: theme.textTheme.titleSmall),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
+      backgroundColor: const Color(0xFFFFF3E0),
+      appBar: AppBar(
+        title: const Text('Sanfona POC'),
+        backgroundColor: const Color(0xFF4E342E),
+        foregroundColor: Colors.white,
+        elevation: 0,
+      ),
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFFFFF8E1), Color(0xFFFFE0B2)],
+          ),
+        ),
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                for (final m in PlayMode.values)
-                  ChoiceChip(
-                    label: Text(_modeLabel(m)),
-                    selected: _mode == m,
-                    onSelected: (_) => _setMode(m),
+                Text(
+                  'Modo',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: const Color(0xFF3E2723),
+                    fontWeight: FontWeight.w600,
                   ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final m in PlayMode.values)
+                      FilterChip(
+                        label: Text(_modeLabel(m)),
+                        selected: _mode == m,
+                        onSelected: (_) => _setMode(m),
+                        selectedColor: const Color(0xFFFFB74D),
+                        checkmarkColor: const Color(0xFF3E2723),
+                        backgroundColor: Colors.white.withValues(alpha: 0.85),
+                        side: const BorderSide(color: Color(0xFF8D6E63)),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                Expanded(
+                  child: Center(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.92),
+                              borderRadius: BorderRadius.circular(20),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.12),
+                                  blurRadius: 24,
+                                  offset: const Offset(0, 10),
+                                ),
+                              ],
+                              border: Border.all(
+                                color: const Color(0xFF8D6E63).withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 20, 12, 16),
+                              child: AnimatedBuilder(
+                                animation: _pulse,
+                                builder: (context, _) {
+                                  final pulseT = Curves.easeOut
+                                      .transform(_pulse.value);
+                                  final open =
+                                      (0.2 + _motionLevel * 0.52 + pulseT * 0.24)
+                                          .clamp(0.0, 1.0);
+                                  final leftA = _beatPhase == 0
+                                      ? pulseT
+                                      : pulseT * 0.18;
+                                  final rightA = _beatPhase == 1
+                                      ? pulseT
+                                      : pulseT * 0.18;
+                                  return SanfonaAccordion2D(
+                                    bellowsOpen: open,
+                                    leftAccent: leftA,
+                                    rightAccent: rightA,
+                                    motionFill: _motionLevel,
+                                  );
+                                },
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            'Fole e teclas acompanham cada nota.',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: const Color(0xFF5D4037),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                if (_mode == PlayMode.single) ...[
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFFE65100),
+                      foregroundColor: Colors.white,
+                    ),
+                    onPressed: _playSingle,
+                    icon: const Icon(Icons.music_note),
+                    label: const Text('Tocar uma vez'),
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF4E342E),
+                      side: const BorderSide(color: Color(0xFF8D6E63)),
+                    ),
+                    onPressed: _stopAll,
+                    icon: const Icon(Icons.stop),
+                    label: const Text('Parar'),
+                  ),
+                ] else ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFFE65100),
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: _running ? _stopAll : _toggleRun,
+                          icon: Icon(_running ? Icons.stop : Icons.play_arrow),
+                          label: Text(_running ? 'Parar' : 'Play'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _mode == PlayMode.loop
+                        ? 'Loop contínuo enquanto Play estiver ativo.'
+                        : _mode == PlayMode.motion
+                        ? 'Play liga o sensor: mova o celular para cima/baixo.'
+                        : 'Play liga o giroscópio: gire o aparelho com firmeza.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: const Color(0xFF5D4037),
+                    ),
+                  ),
+                ],
               ],
             ),
-            const SizedBox(height: 28),
-            ScaleTransition(
-              scale: Tween<double>(begin: 1, end: 1.06).animate(
-                CurvedAnimation(parent: _pulse, curve: Curves.easeOut),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 72,
-                    height: 72,
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.primaryContainer,
-                      borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(10),
-                        bottomLeft: Radius.circular(10),
-                      ),
-                    ),
-                  ),
-                  Container(
-                    width: 72,
-                    height: 72,
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.primary,
-                      borderRadius: const BorderRadius.only(
-                        topRight: Radius.circular(10),
-                        bottomRight: Radius.circular(10),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text('Movimento', style: theme.textTheme.titleSmall),
-            const SizedBox(height: 6),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: LinearProgressIndicator(
-                value: _motionLevel <= 0 ? 0 : _motionLevel,
-                minHeight: 12,
-                backgroundColor: theme.colorScheme.surfaceContainerHighest,
-              ),
-            ),
-            const Spacer(),
-            if (_mode == PlayMode.single) ...[
-              FilledButton.icon(
-                onPressed: _playSingle,
-                icon: const Icon(Icons.music_note),
-                label: const Text('Tocar uma vez'),
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: _stopAll,
-                icon: const Icon(Icons.stop),
-                label: const Text('Parar'),
-              ),
-            ] else ...[
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: _running ? _stopAll : _toggleRun,
-                      icon: Icon(_running ? Icons.stop : Icons.play_arrow),
-                      label: Text(_running ? 'Parar' : 'Play'),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                _mode == PlayMode.loop
-                    ? 'Loop contínuo enquanto Play estiver ativo.'
-                    : _mode == PlayMode.motion
-                    ? 'Play liga o sensor: mova o celular para cima/baixo.'
-                    : 'Play liga o giroscópio: gire o aparelho com firmeza.',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ],
+          ),
         ),
       ),
     );
